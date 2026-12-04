@@ -6,6 +6,14 @@ from typing import Any
 from app.store import store
 
 
+def append_note(entry: dict[str, Any], note: str) -> None:
+    """备注说明按「 | 」分段记录来源，相同说明不重复追加。"""
+    notes = [n for n in str(entry.get("备注说明") or "").split(" | ") if n.strip()]
+    if note not in notes:
+        notes.append(note)
+    entry["备注说明"] = " | ".join(notes)
+
+
 class BaseModuleService:
     MODULE = ""
     ENTITY = ""

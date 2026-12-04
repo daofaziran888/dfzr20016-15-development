@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
-from app.services.base import BaseModuleService
+from app.services.base import BaseModuleService, append_note
 from app.store import store
 
 
@@ -44,6 +44,57 @@ class InquiryService(BaseModuleService):
         entry["abnormal"] = False
         rows.append(entry)
         return entry, []
+
+    def _run_action(self, entry_id: int, action: str) -> tuple[dict[str, Any] | None, str]:
+        entry = store.find(self.MODULE, entry_id)
+        if entry is None:
+            return None, f"{self.ENTITY} {entry_id} 不存在或已归档"
+        target = self.ACTION_RULES.get(action)
+        if target is None:
+            return None, f"动作「{action}」不属于{self.MODULE}可执行范围"
+        if action == "提交确认":
+            return self._submit_confirm(entry)
+        entry["status"] = target
+        entry["pending"] = target not in ("已确认", self.STATUS_ORDER[-1])
+        entry["abnormal"] = action in self.NEGATIVE_ACTIONS
+        return entry, f"{self.ENTITY}已{action}"
+
+    def _submit_confirm(self, entry: dict[str, Any]) -> tuple[dict[str, Any] | None, str]:
+        """提交确认：存在改判交接凭据时核对办理资格。
+
+        同一条咨询最多有一个有权继续提交确认的坐席：凭据待接手时只有原坐席
+        的在途确认可继续核对，凭据已接手后确认权归接手坐席。
+        """
+        from app.services.handover import active_ticket_for, confirmed_rejudgments
+        consult_no = str(entry.get("登记编号", ""))
+        ticket = active_ticket_for(consult_no)
+        if ticket is None:
+            entry["status"] = "待确认"
+            entry["pending"] = True
+            return entry, f"{self.ENTITY}已提交确认"
+        if ticket.get("status") == "已接手":
+            handler = ticket.get("接手坐席", "")
+            entry["status"] = "待确认"
+            entry["pending"] = True
+            note = f"交接凭据{ticket.get('登记编号')}已接手：{handler}继续办理，确认在途"
+            append_note(entry, note)
+            return entry, note
+        # 凭据待接手：人工复核可能已再次更正主题，凭据需再分配。
+        rejudgments = confirmed_rejudgments(consult_no)
+        if rejudgments and str(rejudgments[-1].get("人工判定", "")).strip() != str(ticket.get("改判分类", "")).strip():
+            note = f"人工复核已更正主题为{rejudgments[-1].get('人工判定')}，交接凭据{ticket.get('登记编号')}需再分配"
+            append_note(entry, note)
+            return None, note
+        if entry.get("status") == "待确认":
+            note = (
+                f"交接凭据{ticket.get('登记编号')}待接手：原坐席{ticket.get('原坐席')}的确认在途，"
+                f"可继续核对既有确认；{ticket.get('接手坐席')}须等旧确认返回后接手"
+            )
+            append_note(entry, note)
+            return entry, note
+        note = f"交接凭据{ticket.get('登记编号')}待接手，须由{ticket.get('接手坐席')}先完成接手"
+        append_note(entry, note)
+        return None, note
 
     def _auto_predict(self, inquiry: dict[str, Any]) -> None:
         """登记咨询后自动进行意图预测。在 edit 上下文外调用，可以安全修改其他模块。"""

@@ -80,11 +80,29 @@ class AgentService(BaseModuleService):
                 return {"agent": agent, "route": route}
         return None
 
-    def get_agent_workload(self) -> dict[str, int]:
-        """获取每个坐席的当前处理量统计。"""
-        workload: dict[str, int] = {}
+    def get_agent_workload(self) -> dict[str, Any]:
+        """在办量按已归属（负责人）且在办（草稿/待确认）的咨询计算。
+
+        返回每个坐席的在办量、服务上限与实际生效的在办咨询编号，
+        坐席管理显示的名额由此关联到具体咨询。
+        """
+        limits: dict[str, str] = {}
+        for row in store.rows(self.MODULE):
+            name = row.get("坐席姓名", "")
+            if name:
+                limits[name] = str(row.get("服务上限") or "20")
+        workload: dict[str, Any] = {}
         for row in store.rows("inquiry"):
             agent = row.get("负责人", "")
-            if agent and row.get("status") in ("草稿", "待确认"):
-                workload[agent] = workload.get(agent, 0) + 1
+            if not agent or row.get("status") not in ("草稿", "待确认"):
+                continue
+            bucket = workload.setdefault(agent, {
+                "在办量": 0,
+                "服务上限": limits.get(agent, "20"),
+                "在办咨询": [],
+            })
+            bucket["在办量"] += 1
+            consult_no = row.get("登记编号", "")
+            if consult_no:
+                bucket["在办咨询"].append(consult_no)
         return workload

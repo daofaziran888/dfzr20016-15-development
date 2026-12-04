@@ -11,7 +11,7 @@
 .
 ├── frontend/                 Vue 3 + Vite + TypeScript 前端
 │   ├── src/views/WorkbenchView.vue|tsx  全部模块共享工作台
-│   ├── src/data/modules.ts              18个业务模块配置
+│   ├── src/data/modules.ts              19个业务模块配置
 │   ├── src/api/              统一请求封装
 │   └── vite.config.ts        dev server 配置（open: false）
 ├── backend/                  FastAPI（Python） 后端
@@ -53,6 +53,7 @@ npm run dev
 | 咨询登记 | `inquiry` | 咨询记录 | 用户编号、咨询内容、咨询渠道 |
 | 意图预测 | `intent_predict` | 预测结果 | 原始咨询、预测分类、置信度分数 |
 | 人工复核 | `human_review` | 复核记录 | 原预测分类、人工判定、修正原因 |
+| 改判交接 | `handover` | 交接凭据 | 咨询编号、改判分类、接手坐席 |
 | 意图分类 | `category` | 意图类别 | 类别名称、关键词集、优先级 |
 | 关键词库 | `keyword_lib` | 关键词 | 关键词、所属类别、匹配权重 |
 | 相似案例 | `similar_case` | 历史案例 | 参考咨询、参考分类、相似度分值 |

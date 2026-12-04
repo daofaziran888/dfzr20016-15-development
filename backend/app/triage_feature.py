@@ -266,7 +266,15 @@ def feedback_stats():
 
 @router_feature.get("/agent-workload")
 def agent_workload():
-    """获取坐席工作负载统计。"""
+    """获取坐席在办量、服务上限与实际生效的在办咨询编号。"""
     from app.services.agent import AgentService
     svc = AgentService()
     return svc.get_agent_workload()
+
+
+@router_feature.get("/handover-stages")
+def handover_stages():
+    """改判交接待接手、已接手与归档三个流转阶段的占额核对。"""
+    from app.services.handover import HandoverService
+    svc = HandoverService()
+    return svc.stage_snapshot()

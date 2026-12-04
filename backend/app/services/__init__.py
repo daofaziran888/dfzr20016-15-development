@@ -5,6 +5,7 @@ from app.services.base import BaseModuleService
 from app.services.inquiry import InquiryService
 from app.services.intent_predict import IntentPredictService
 from app.services.human_review import HumanReviewService
+from app.services.handover import HandoverService
 from app.services.category import CategoryService
 from app.services.keyword_lib import KeywordLibService
 from app.services.similar_case import SimilarCaseService
@@ -25,6 +26,7 @@ SERVICES: dict[str, BaseModuleService] = {
     "inquiry": InquiryService(),
     "intent_predict": IntentPredictService(),
     "human_review": HumanReviewService(),
+    "handover": HandoverService(),
     "category": CategoryService(),
     "keyword_lib": KeywordLibService(),
     "similar_case": SimilarCaseService(),

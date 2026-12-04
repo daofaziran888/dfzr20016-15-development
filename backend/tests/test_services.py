@@ -433,13 +433,187 @@ class TestThresholdService:
         assert ThresholdService().get_effective_threshold("min_confidence") is None
 
 
-class TestSeedData:
+class TestHandoverService:
+    """改判交接凭据：Q20 旧确认在途、主管转交退款组乙、Q21 并发登记的场景。"""
 
+    def _seed_q20(self):
+        """Q20：甲已提交确认（在途），人工复核已确认改判为支付退款，乙在退款组。"""
+        _seed_row("inquiry", id=20, 用户编号="USR-020", 咨询内容="申请退款后一直处理中",
+                  咨询渠道="在线客服", 登记时间="2026-12-01 10:00", 登记编号="INQU-0020",
+                  负责人="甲", 生效版本="v1.0", 备注说明="",
+                  status="待确认", pending=True, abnormal=False)
+        _seed_row("human_review", 原预测分类="播放体验", 人工判定="支付退款",
+                  修正原因="用户实际咨询退款进度", 复核人="主管",
+                  登记编号="HUMA-0020", 负责人="主管", 生效版本="v1.0",
+                  备注说明="咨询INQU-0020预测置信度不足，需人工复核",
+                  status="已确认", pending=False, abnormal=True)
+        _seed_row("agent", 坐席姓名="乙", 技能组="售后服务", 在线状态="在线",
+                  服务上限="20", 登记编号="AGEN-0020", 负责人="主管",
+                  生效版本="v1.0", 备注说明="", status="已确认",
+                  pending=False, abnormal=False)
+
+    def test_only_confirmed_rejudgment_starts_handover(self, isolated_store):
+        """只有已确认的改判才能启动交接；Q21 没有已确认改判，不能接手。"""
+        from app.services.handover import HandoverService
+        self._seed_q20()
+        _seed_row("inquiry", id=21, 用户编号="USR-021", 咨询内容="并发登记请求晚返回",
+                  咨询渠道="在线客服", 登记时间="2026-12-01 10:01", 登记编号="INQU-0021",
+                  负责人="甲", 生效版本="v1.0", 备注说明="",
+                  status="草稿", pending=True, abnormal=False)
+        svc = HandoverService()
+        entry, missing = svc.create_entry({"咨询编号": "INQU-0021", "接手坐席": "乙"})
+        assert entry is None
+        assert any("已确认的改判" in m for m in missing)
+        entry, missing = svc.create_entry({"咨询编号": "INQU-0020", "接手坐席": "乙"})
+        assert not missing
+        assert entry["status"] == "待接手"
+        # 原始预测、甲已提交的操作、实际办理人分别保留来源
+        assert entry["原预测分类"] == "播放体验"
+        assert entry["改判分类"] == "支付退款"
+        assert entry["原坐席"] == "甲"
+        assert entry["接手坐席"] == "乙"
+
+    def test_duplicate_handover_only_effective_once(self, isolated_store):
+        """重复提交交接只生效一次，可凭咨询编号查到同一张凭据。"""
+        from app.services.handover import HandoverService
+        from app.store import store
+        self._seed_q20()
+        svc = HandoverService()
+        first, _ = svc.create_entry({"咨询编号": "INQU-0020", "接手坐席": "乙"})
+        again, _ = svc.create_entry({"咨询编号": "INQU-0020", "接手坐席": "乙"})
+        assert again["id"] == first["id"]
+        tickets = [r for r in store.rows("handover") if r.get("咨询编号") == "INQU-0020"]
+        assert len(tickets) == 1
+
+    def test_takeover_waits_for_inflight_confirmation(self, isolated_store):
+        """旧确认在途时乙不能接手；甲重开可继续核对既有确认。"""
+        from app.services.handover import HandoverService
+        from app.services.inquiry import InquiryService
+        from app.store import store
+        self._seed_q20()
+        svc = HandoverService()
+        ticket, _ = svc.create_entry({"咨询编号": "INQU-0020", "接手坐席": "乙"})
+        assert "在途" in ticket["备注说明"]
+        # 乙点击接手：旧确认在途，仍须等待
+        entry, msg = svc.run_action(ticket["id"], "接手办理")
+        assert entry is None and "在途" in msg
+        assert store.find("handover", ticket["id"])["status"] == "待接手"
+        # 甲从原咨询重开，继续核对那次既有确认
+        inquiry_svc = InquiryService()
+        inquiry, msg = inquiry_svc.run_action(20, "提交确认")
+        assert inquiry is not None and inquiry["status"] == "待确认"
+        assert "在途" in msg and "甲" in msg
+        assert "甲" in store.find("inquiry", 20)["备注说明"]
+
+    def test_takeover_after_old_confirmation_returns(self, isolated_store):
+        """旧确认返回后乙真正接手，坐席名额关联到实际生效的咨询。"""
+        from app.services.agent import AgentService
+        from app.services.handover import HandoverService
+        from app.services.inquiry import InquiryService
+        from app.store import store
+        self._seed_q20()
+        svc = HandoverService()
+        ticket, _ = svc.create_entry({"咨询编号": "INQU-0020", "接手坐席": "乙"})
+        inquiry_svc = InquiryService()
+        # 甲的登记确认返回：Q20 已确认
+        inquiry, msg = inquiry_svc.run_action(20, "登记咨询")
+        assert inquiry["status"] == "已确认"
+        # 乙真正接手
+        entry, msg = svc.run_action(ticket["id"], "接手办理")
+        assert entry is not None and entry["status"] == "已接手"
+        assert store.find("inquiry", 20)["负责人"] == "乙"
+        # 乙用咨询登记的提交确认核对自己的办理资格
+        inquiry, msg = inquiry_svc.run_action(20, "提交确认")
+        assert inquiry is not None and inquiry["status"] == "待确认"
+        assert "乙" in msg
+        # 坐席管理的名额关联到实际生效的咨询
+        workload = AgentService().get_agent_workload()
+        assert "INQU-0020" in workload["乙"]["在办咨询"]
+        assert workload["乙"]["在办量"] == 1
+
+    def test_subject_changed_again_needs_reassign(self, isolated_store):
+        """人工复核再次更正主题后，凭据需再分配。"""
+        from app.services.handover import HandoverService
+        from app.services.inquiry import InquiryService
+        from app.store import store
+        self._seed_q20()
+        svc = HandoverService()
+        ticket, _ = svc.create_entry({"咨询编号": "INQU-0020", "接手坐席": "乙"})
+        # 旧确认返回后，人工复核又把主题更正为账户安全
+        InquiryService().run_action(20, "登记咨询")
+        _seed_row("human_review", 原预测分类="支付退款", 人工判定="账户安全",
+                  修正原因="二次复核更正主题", 复核人="主管",
+                  登记编号="HUMA-0021", 负责人="主管", 生效版本="v1.0",
+                  备注说明="咨询INQU-0020二次复核", status="已确认",
+                  pending=False, abnormal=True)
+        entry, msg = svc.run_action(ticket["id"], "接手办理")
+        assert entry is None and "再分配" in msg
+        assert store.find("handover", ticket["id"])["abnormal"] is True
+        inquiry, msg = InquiryService().run_action(20, "提交确认")
+        assert inquiry is None and "再分配" in msg
+
+    def test_quota_full_keeps_accurate_pending_note(self, isolated_store):
+        """已占最后一个名额后，下一笔咨询仍获得准确的待接手说明。"""
+        from app.services.handover import HandoverService
+        from app.store import store
+        self._seed_q20()
+        # 乙服务上限 1，且已有一笔在办咨询
+        with store.edit("agent"):
+            for row in store.rows("agent"):
+                if row.get("坐席姓名") == "乙":
+                    row["服务上限"] = "1"
+        _seed_row("inquiry", id=30, 用户编号="USR-030", 咨询内容="乙正在办理的咨询",
+                  咨询渠道="在线客服", 登记时间="2026-12-01 09:00", 登记编号="INQU-0030",
+                  负责人="乙", 生效版本="v1.0", 备注说明="",
+                  status="草稿", pending=True, abnormal=False)
+        # Q20 的旧确认先返回，排除在途因素
+        from app.services.inquiry import InquiryService
+        InquiryService().run_action(20, "登记咨询")
+        svc = HandoverService()
+        ticket, _ = svc.create_entry({"咨询编号": "INQU-0020", "接手坐席": "乙"})
+        assert "名额已满(1/1)" in ticket["备注说明"]
+        entry, msg = svc.run_action(ticket["id"], "接手办理")
+        assert entry is None and "名额已满(1/1)" in msg
+        assert store.find("handover", ticket["id"])["status"] == "待接手"
+
+    def test_stage_snapshot_and_archive(self, isolated_store):
+        """待接手、已接手与归档三阶段占额分别可核对；归档后可重新交接。"""
+        from app.services.handover import HandoverService
+        from app.services.inquiry import InquiryService
+        self._seed_q20()
+        svc = HandoverService()
+        ticket, _ = svc.create_entry({"咨询编号": "INQU-0020", "接手坐席": "乙"})
+        InquiryService().run_action(20, "登记咨询")
+        svc.run_action(ticket["id"], "接手办理")
+        snapshot = svc.stage_snapshot()
+        assert snapshot["待接手"]["count"] == 1  # 种子样例 HAND-0001
+        assert ticket["登记编号"] in snapshot["已接手"]["凭据"]
+        entry, msg = svc.run_action(ticket["id"], "归档凭据")
+        assert entry["status"] == "归档" and entry["pending"] is False
+        snapshot = svc.stage_snapshot()
+        assert ticket["登记编号"] in snapshot["归档"]["凭据"]
+        # 已归档凭据不再占用，同一咨询可重新发起交接
+        again, missing = svc.create_entry({"咨询编号": "INQU-0020", "接手坐席": "乙"})
+        assert not missing and again["id"] != ticket["id"]
+
+    def test_inquiry_submit_confirm_without_ticket_unchanged(self, isolated_store):
+        """无交接凭据时，咨询登记的提交确认保持原行为。"""
+        from app.services.inquiry import InquiryService
+        _seed_row("inquiry", id=40, 用户编号="USR-040", 咨询内容="普通咨询",
+                  咨询渠道="在线客服", 登记时间="2026-12-01 11:00", 登记编号="INQU-0040",
+                  负责人="甲", 生效版本="v1.0", 备注说明="",
+                  status="草稿", pending=True, abnormal=False)
+        entry, msg = InquiryService().run_action(40, "提交确认")
+        assert entry["status"] == "待确认"
+
+
+class TestSeedData:
     def test_seed_data_has_all_modules(self, isolated_store):
         from app.store import store
         names = store.module_names()
-        assert len(names) == 18
+        assert len(names) == 19
         assert "inquiry" in names
+        assert "handover" in names
 
     def test_seed_data_has_content(self, isolated_store):
         from app.store import store

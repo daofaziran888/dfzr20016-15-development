@@ -39,6 +39,18 @@ export const MODULES: ModuleMeta[] = [
     metrics: ["复核记录总数", "待确认复核", "已确认复核"],
   },
   {
+    key: "handover",
+    name: "改判交接",
+    entity: "交接凭据",
+    desc: "主管在改判交接中核对改判分类和接手坐席，由接手坐席执行接手办理。",
+    fields: ["咨询编号", "原预测分类", "改判分类", "原坐席", "接手坐席", "登记编号", "负责人", "备注说明"],
+    statuses: ["待接手", "已接手", "归档"],
+    actions: ["接手办理", "归档凭据"],
+    hold: null,
+    actionTargets: {"接手办理": "已接手", "归档凭据": "归档"},
+    metrics: ["交接凭据总数", "已接手凭据", "已归档凭据"],
+  },
+  {
     key: "category",
     name: "意图分类",
     entity: "意图类别",
